@@ -129,7 +129,7 @@ default `InnerRunArgs` stays static; an explicit keep-id `--userns` derives
 target-aware maps (see the L2 section below).
 
 `pinp-i pinp-check` enforces exactly this (L1-only): it FAILs when either helper
-is setuid-root or lacks `cap_setuid=ep` / `cap_setgid=ep` file caps. On the host
+carries a setuid/setgid bit or lacks `cap_setuid=ep` / `cap_setgid=ep` file caps. On the host
 either setuid-root or file caps work, so `pinp-e` does not apply this rule.
 
 Config files (see `tests/selinux/guest/image/`):

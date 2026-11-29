@@ -9,7 +9,7 @@ as_dev() {
 
 dnf install -y --setopt=install_weak_deps=False \
   podman container-selinux crun fuse-overlayfs slirp4netns \
-  policycoreutils policycoreutils-python-utils setools-console audit shadow-utils
+  policycoreutils policycoreutils-python-utils setools-console audit shadow-utils libcap
 
 systemctl enable --now auditd || true
 modprobe fuse || true

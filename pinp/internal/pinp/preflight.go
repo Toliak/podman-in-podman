@@ -106,13 +106,13 @@ func sameRanges(a, b []Range) bool {
 
 func (r *Report) checkIDMapHelper(env *Env, name, path string, want capability.Cap, label string) {
 	r.addPath(name+" binary", path, true)
-	setuid, err := IsSetuid(path)
+	suid, err := HasSuidBits(path)
 	if err != nil {
-		r.add(name+" setuid", StatusWarn, err.Error())
-	} else if setuid {
-		r.add(name+" setuid", StatusFail, "binary is setuid-root; expected file capabilities only")
+		r.add(name+" suid", StatusWarn, err.Error())
+	} else if suid {
+		r.add(name+" suid", StatusFail, "binary has setuid/setgid bit; expected file capabilities only")
 	} else {
-		r.add(name+" setuid", StatusPass, "not setuid")
+		r.add(name+" suid", StatusPass, "no setuid/setgid bit")
 	}
 	ok, detail := FileCapStatus(path, want, label)
 	if ok {

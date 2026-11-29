@@ -221,3 +221,31 @@ def test_pinp_check_dispatched_even_in_passthrough(
     result = run_wrapper(binaries, "pinp-i", ["pinp-check", "--json", "--no-fail"], env)
     assert result.returncode == 0, result.stderr
     assert "checks" in json.loads(result.stdout)
+
+
+def test_check_newgidmap_setgid_bit_fails(
+    binaries: Path, stub_podman: Path, tmp_path: Path
+) -> None:
+    env = base_env(tmp_path)
+    env["PINP_EXPLAIN"] = "0"
+    env["PINP_PODMAN"] = str(stub_podman)
+    newuidmap = tmp_path / "newuidmap"
+    newgidmap = tmp_path / "newgidmap"
+    for path in (newuidmap, newgidmap):
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+    newgidmap.chmod(0o2755)  # setgid bit set
+    env["PINP_NEWUIDMAP"] = str(newuidmap)
+    env["PINP_NEWGIDMAP"] = str(newgidmap)
+    result = run_wrapper(
+        binaries,
+        "pinp-i",
+        ["pinp-check", "--json", "--no-fail", "--only", "newgidmap suid"],
+        env,
+    )
+    assert result.returncode == 0, result.stderr
+    checks = json.loads(result.stdout)["checks"]
+    assert len(checks) == 1, checks
+    assert checks[0]["name"] == "newgidmap suid"
+    assert checks[0]["status"] == "fail"
+    assert "setgid" in checks[0]["detail"]

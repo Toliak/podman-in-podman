@@ -45,10 +45,10 @@ func FileCapStatus(path string, want capability.Cap, label string) (bool, string
 	return false, fmt.Sprintf("no file capabilities (%v); getcap: %s", err, detail)
 }
 
-func IsSetuid(path string) (bool, error) {
+func HasSuidBits(path string) (bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false, err
 	}
-	return info.Mode()&os.ModeSetuid != 0, nil
+	return info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0, nil
 }
