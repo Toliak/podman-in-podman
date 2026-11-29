@@ -2,8 +2,12 @@ package pinp
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -301,14 +305,84 @@ func TestDeriveAdditionalStores(t *testing.T) {
 	}
 }
 
-func TestStorageConfContent(t *testing.T) {
-	got := StorageConfContent("overlay", "/usr/local/bin/fuse-overlayfs", []string{"/other", "/var/lib/shared"})
-	want := "[storage]\ndriver = \"overlay\"\n\n[storage.options]\nadditionalimagestores = [\n    \"/other\",\n    \"/var/lib/shared\",\n]\n\n[storage.options.overlay]\nmount_program = \"/usr/local/bin/fuse-overlayfs\"\n"
-	if got != want {
-		t.Fatalf("StorageConfContent = %q, want %q", got, want)
+func TestMergeStorageConf(t *testing.T) {
+	system := []byte(`[storage]
+driver = "vfs"
+graphroot = "/var/lib/containers/storage"
+runroot = "/run/containers/storage"
+[storage.options]
+additionalimagestores = ["/other"]
+[storage.options.overlay]
+mountopt = "nodev"
+`)
+	got, err := MergeStorageConf(system, true, "overlay", "/usr/local/bin/fuse-overlayfs", []string{"/other", "/var/lib/shared"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := StorageConfContent("overlay", "/usr/local/bin/fuse-overlayfs", nil); got != "[storage]\ndriver = \"overlay\"\n\n[storage.options.overlay]\nmount_program = \"/usr/local/bin/fuse-overlayfs\"\n" {
-		t.Fatalf("storage-only content = %q", got)
+	var doc map[string]any
+	if err := toml.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("generated storage.conf is not valid TOML: %v\n%s", err, got)
+	}
+	storage := doc["storage"].(map[string]any)
+	if storage["driver"] != "overlay" {
+		t.Fatalf("driver = %v", storage["driver"])
+	}
+	for _, key := range []string{"graphroot", "runroot", "imagestore"} {
+		if _, ok := storage[key]; ok {
+			t.Fatalf("system base kept %s: %s", key, got)
+		}
+	}
+	options := storage["options"].(map[string]any)
+	stores := options["additionalimagestores"].([]any)
+	if !reflect.DeepEqual(stores, []any{"/other", "/var/lib/shared"}) {
+		t.Fatalf("additionalimagestores = %v", stores)
+	}
+	overlay := options["overlay"].(map[string]any)
+	if overlay["mount_program"] != "/usr/local/bin/fuse-overlayfs" || overlay["mountopt"] != "nodev" {
+		t.Fatalf("overlay options = %v", overlay)
+	}
+
+	user := []byte("[storage]\ngraphroot = \"$HOME/storage\"\n")
+	got, err = MergeStorageConf(user, false, "overlay", "/usr/local/bin/fuse-overlayfs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "graphroot = \"$HOME/storage\"") {
+		t.Fatalf("user base lost graphroot: %s", got)
+	}
+
+	again, err := MergeStorageConf(got, false, "overlay", "/usr/local/bin/fuse-overlayfs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(got) {
+		t.Fatalf("merge is not idempotent:\n%s\n---\n%s", got, again)
+	}
+}
+
+func TestResolveStorageConfigPath(t *testing.T) {
+	env := &Env{ConfigHome: t.TempDir(), EtcDir: t.TempDir(), UsrShareDir: t.TempDir()}
+	if got := resolveStorageConfigPath(env); got != "" {
+		t.Fatalf("resolveStorageConfigPath = %q, want empty", got)
+	}
+	usr := filepath.Join(env.UsrShareDir, "storage.conf")
+	etc := filepath.Join(env.EtcDir, "storage.conf")
+	user := filepath.Join(env.ConfigHome, "storage.conf")
+	os.WriteFile(usr, []byte("[storage]\n"), 0o644)
+	if got := resolveStorageConfigPath(env); got != usr {
+		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, usr)
+	}
+	os.WriteFile(etc, []byte("[storage]\n"), 0o644)
+	if got := resolveStorageConfigPath(env); got != etc {
+		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, etc)
+	}
+	os.WriteFile(user, []byte("[storage]\n"), 0o644)
+	if got := resolveStorageConfigPath(env); got != user {
+		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, user)
+	}
+	t.Setenv("CONTAINERS_STORAGE_CONF", "/tmp/explicit.conf")
+	if got := resolveStorageConfigPath(env); got != "/tmp/explicit.conf" {
+		t.Fatalf("resolveStorageConfigPath = %q, want the env override", got)
 	}
 }
 
@@ -319,15 +393,28 @@ func TestStoragePaths(t *testing.T) {
 	if err != nil || conf != "/home/devuser/.config/containers/storage.conf" {
 		t.Fatalf("storageConfPath = %q, %v", conf, err)
 	}
-	if drop := storageDropInPath(conf); drop != "/home/devuser/.config/containers/storage.conf.d/pinp-shared-store.conf" {
-		t.Fatalf("storageDropInPath = %q", drop)
-	}
 	env.StorageConf = "/custom/storage.conf"
 	if got, err := storageConfPath(env, target); err != nil || got != "/custom/storage.conf" {
 		t.Fatalf("override storageConfPath = %q, %v", got, err)
 	}
 	target.Home = ""
 	if _, err := storageConfPath(&Env{Home: "/home/fallback"}, target); err == nil {
+		t.Fatal("expected an error when the target home is unknown")
+	}
+}
+
+func TestContainersDropInPath(t *testing.T) {
+	env := &Env{Home: "/home/fallback"}
+	target := PrepareTarget{Home: "/home/devuser"}
+	path, err := containersDropInPath(env, target)
+	if err != nil || path != "/home/devuser/.config/containers/containers.conf.d/pinp-ns.conf" {
+		t.Fatalf("containersDropInPath = %q, %v", path, err)
+	}
+	if containersConfDropIn != "[containers]\npidns = \"host\"\n" {
+		t.Fatalf("containersConfDropIn = %q", containersConfDropIn)
+	}
+	target.Home = ""
+	if _, err := containersDropInPath(env, target); err == nil {
 		t.Fatal("expected an error when the target home is unknown")
 	}
 }
@@ -341,13 +428,13 @@ func TestMergeSubIDContent(t *testing.T) {
 	}
 }
 
-func TestWriteStorageDropInIdempotent(t *testing.T) {
+func TestWriteOwnedFileIdempotent(t *testing.T) {
 	dir := t.TempDir()
-	path := dir + "/storage.conf.d/pinp-shared-store.conf"
-	content := StorageConfContent("overlay", "/usr/local/bin/fuse-overlayfs", []string{"/var/lib/shared"})
+	path := dir + "/containers/storage.conf"
+	content := "# generated\n[storage]\ndriver = \"overlay\"\n"
 	target := PrepareTarget{UID: os.Getuid(), GID: os.Getgid()}
-	if w := writeStorageDropIn(path, content, target); w != "" {
-		t.Fatalf("writeStorageDropIn warn = %q", w)
+	if w := writeOwnedFile(path, content, target); w != "" {
+		t.Fatalf("writeOwnedFile warn = %q", w)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -356,7 +443,7 @@ func TestWriteStorageDropInIdempotent(t *testing.T) {
 	if string(got) != content {
 		t.Fatalf("content = %q, want %q", got, content)
 	}
-	if w := writeStorageDropIn(path, content, target); w != "" {
+	if w := writeOwnedFile(path, content, target); w != "" {
 		t.Fatalf("idempotent write warn = %q", w)
 	}
 }

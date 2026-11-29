@@ -53,8 +53,8 @@ type Info struct {
 // AdditionalImageStores returns the additional image stores podman reports as
 // actually loaded, read from the effective graphOptions (podman exposes
 // "*.additionalImageStores" as a list and the legacy "*.imagestore" as a
-// string). This verifies the storage.conf drop-in was really applied, not just
-// that the file exists.
+// string). This verifies the storage configuration was really applied, not just
+// that storage.conf exists.
 func (i *Info) AdditionalImageStores() []string {
 	if i == nil || i.Store.GraphOptions == nil {
 		return nil

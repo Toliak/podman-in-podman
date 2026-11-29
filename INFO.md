@@ -161,24 +161,29 @@ not add a read-only store — so the shared store still needs `storage.conf` plu
 the `/var/lib/shared` mount.
 
 `pinp-i pinp-prepare` generates that storage config instead of baking it. The
-default output and `--write` include a drop-in at
-`<target home>/.config/containers/storage.conf.d/pinp-shared-store.conf` with
-`driver = "overlay"`, `mount_program = <resolved fuse-overlayfs>` and — only when
-`/var/lib/shared` is a mount point (checked via `/proc/self/mountinfo`) —
-`additionalimagestores` = the **union** of the effective stores and the shared
-store. `fuse-overlayfs` is resolved by `PINP_FUSE_OVERLAYFS` / `[host]
+default output and `--write` merge `driver = "overlay"`,
+`mount_program = <resolved fuse-overlayfs>` and — only when `/var/lib/shared` is
+a mount point (checked via `/proc/self/mountinfo`) — `additionalimagestores` =
+the **union** of the effective stores and the shared store into the mapped L1
+user's `~/.config/containers/storage.conf`. A user-level `storage.conf`
+overrides the system files wholesale, so `pinp-prepare` starts from the current
+effective config (user file, else `/etc/containers/storage.conf`, else
+`/usr/share/containers/storage.conf`) and keeps its other options (e.g.
+`mountopt`, `pull_options`); it drops only the root-only
+`graphroot`/`runroot`/`imagestore` keys so rootless podman keeps its per-user
+defaults. `fuse-overlayfs` is resolved by `PINP_FUSE_OVERLAYFS` / `[host]
 fuse_overlayfs` > effective `storage.conf mount_program` > `exec.LookPath`
 (PATH only; no hardcoded `/usr/bin`). It writes to the mapped L1 user's home
 (not root's, not `/etc`), because rootless podman reads
-`$XDG_CONFIG_HOME/containers/storage.conf.d`; the home must be resolvable, so run
+`$XDG_CONFIG_HOME/containers/storage.conf`; the home must be resolvable, so run
 `pinp-prepare` **after** `useradd` or pass `--home`. `--write` creates it `0644`
-and chowns it to that user when running as root. `PINP_STORAGE_CONF` /
-`[host] storage_conf` override the main `storage.conf` path (the drop-in dir is
-derived from its parent), and `pinp-i pinp-check` reports `storage.conf`,
-`config driver`, `config mount_program`, and `additionalimagestores loaded`
-(from `podman info` `store.graphOptions`, so an ignored drop-in is caught).
-It also WARNs when `CONTAINERS_STORAGE_CONF` is set, since that disables
-`storage.conf.d` drop-ins.
+and chowns it to that user when running as root; an existing user file is
+re-encoded in place (comments are not preserved). `PINP_STORAGE_CONF` /
+`[host] storage_conf` override the `storage.conf` path, and `pinp-i pinp-check`
+reports `storage.conf`, `config driver`, `config mount_program`, and
+`additionalimagestores loaded` (from `podman info` `store.graphOptions`, so an
+ignored config is caught). It also WARNs when `CONTAINERS_STORAGE_CONF` is set,
+since that overrides the generated file.
 
 `pinp-prepare --write` **merges** `/etc/subuid` / `/etc/subgid`, replacing only
 the target user's lines (matched by name or numeric uid), so apt-installed
@@ -186,20 +191,30 @@ the target user's lines (matched by name or numeric uid), so apt-installed
 
 ### Using `pinp-i` in a raw container
 
-The wrappers do not assume the repo's baked L1 image. In a stock `debian`
-container started with `pinp-e ... --userns=keep-id:uid=1000,gid=1000`, create
-the user first, then prepare:
+The wrappers do not assume the repo's baked L1 image. In a stock
+`debian:trixie` container started with
+`pinp-e ... --userns=keep-id:uid=1000,gid=1000`, create the user first, then
+prepare:
 
 ```sh
-apt-get update && apt-get install -y podman uidmap fuse-overlayfs
+apt-get update && apt-get install -y podman uidmap fuse-overlayfs slirp4netns passwd libcap2-bin
 groupadd -g 1000 user && useradd -m -u 1000 -g 1000 user
-pinp-i pinp-prepare --write --user user      # writes /etc/subuid, caps, storage drop-in
+pinp-i pinp-prepare --write --user user   # /etc/subuid, caps, storage.conf, containers.conf.d
 su user -c 'pinp-i pinp-check --json --no-fail'
 su user -c 'podman run ...'
 ```
 
+`pinp-prepare` merges the storage settings into the mapped user's
+`~/.config/containers/storage.conf` (driver / `mount_program` /
+`additionalimagestores`) and writes `containers.conf.d/pinp-ns.conf` with
+`pidns = "host"`. Using the main `storage.conf` rather than `.conf.d` drop-ins
+keeps the shared store configured on podman 5.x and 6.x. The `pidns` drop-in is
+required because `podman build` rejects `--pid=host` together with the derived
+build `--userns-*-map` extents, while the RUN steps still need a host PID
+namespace to mount `proc`.
+
 Preparing before `useradd` needs `--home /home/user`, otherwise `pinp-prepare`
-errors instead of dropping the drop-in into `/root`.
+errors instead of writing into `/root`.
 
 ### Sparse L1 build userns maps (`pinp-i build`)
 

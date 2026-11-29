@@ -97,19 +97,27 @@ func run() error {
 		args = pinp.InjectAt(args, idx, extra)
 	}
 	if sub == "build" && idx >= 0 {
-		if cfg, err := pinp.LoadEffectiveConfig(env); err == nil && env.InjectConfigArgs {
-			args = pinp.InjectAt(args, idx, pinp.ConfigArgs(cfg, args, "build"))
-		}
+		var uidMaps, gidMaps []string
 		if env.InjectBuildMaps {
 			if conflicts := pinp.BuildConflicts(args); len(conflicts) > 0 {
 				return fmt.Errorf("conflicting arguments already supplied: %s; set PINP_PASSTHROUGH=1 to bypass injection", strings.Join(conflicts, ", "))
 			}
-			uid, gid, warnings := pinp.BuildMaps(env)
+			var warnings []string
+			uidMaps, gidMaps, warnings = pinp.BuildMaps(env)
 			for _, w := range warnings {
 				fmt.Fprintln(os.Stderr, "pinp-i: warning:", w)
 			}
-			args = pinp.InjectAt(args, idx, pinp.BuildMapArgs(uid, gid))
 		}
+		// podman rejects --pid=host together with a container user namespace, so
+		// do not inject pidns when the derived build maps are applied.
+		var skip []string
+		if len(uidMaps) > 0 || len(gidMaps) > 0 {
+			skip = append(skip, "pidns")
+		}
+		if cfg, err := pinp.LoadEffectiveConfig(env); err == nil && env.InjectConfigArgs {
+			args = pinp.InjectAt(args, idx, pinp.ConfigArgs(cfg, args, "build", skip...))
+		}
+		args = pinp.InjectAt(args, idx, pinp.BuildMapArgs(uidMaps, gidMaps))
 	}
 	if env.Explain {
 		return pinp.Explain(env.Podman, args)

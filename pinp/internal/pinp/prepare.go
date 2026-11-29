@@ -133,32 +133,11 @@ func DeriveAdditionalStores(existing []string, shared string) []string {
 	return out
 }
 
-// StorageConfContent renders the storage.conf drop-in pinp-prepare writes. The
-// driver and mount_program are always present; additionalimagestores is emitted
-// only when it is non-empty (a missing image store path makes podman fail).
-func StorageConfContent(driver, mountProgram string, stores []string) string {
-	var b strings.Builder
-	b.WriteString("[storage]\n")
-	fmt.Fprintf(&b, "driver = %q\n", driver)
-	if len(stores) > 0 {
-		b.WriteString("\n[storage.options]\nadditionalimagestores = [\n")
-		for _, store := range stores {
-			fmt.Fprintf(&b, "    %q,\n", store)
-		}
-		b.WriteString("]\n")
-	}
-	if mountProgram != "" {
-		b.WriteString("\n[storage.options.overlay]\n")
-		fmt.Fprintf(&b, "mount_program = %q\n", mountProgram)
-	}
-	return b.String()
-}
-
 // storageConfPath resolves the storage.conf that the L1 rootless engine reads.
 // An explicit override wins; otherwise it is the mapped user's
 // ~/.config/containers/storage.conf (not root's, even when --write runs as root).
 // The home must be resolvable so a raw-container --write run as root never
-// silently drops the drop-in into /root; --home or a post-useradd run fixes it.
+// silently writes into /root; --home or a post-useradd run fixes it.
 func storageConfPath(env *Env, target PrepareTarget) (string, error) {
 	if env.StorageConf != "" {
 		return env.StorageConf, nil
@@ -172,10 +151,24 @@ func storageConfPath(env *Env, target PrepareTarget) (string, error) {
 	return filepath.Join(target.Home, ".config", "containers", "storage.conf"), nil
 }
 
-// storageDropInPath is the non-destructive drop-in carrying additionalimagestores
-// next to the resolved storage.conf.
-func storageDropInPath(storageConf string) string {
-	return filepath.Join(filepath.Dir(storageConf), "storage.conf.d", "pinp-shared-store.conf")
+// storageConfBase returns the configuration to merge pinp's settings into.
+// An existing target file wins; otherwise podman's current effective
+// storage.conf is the base (system files must drop their root-only paths).
+func storageConfBase(env *Env, storageConf string) (base []byte, fromSystem bool) {
+	if data, err := os.ReadFile(storageConf); err == nil {
+		return data, false
+	}
+	path := resolveStorageConfigPath(env)
+	if path == "" || path == storageConf {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	fromSystem = path == filepath.Join(env.EtcDir, "storage.conf") ||
+		path == filepath.Join(env.UsrShareDir, "storage.conf")
+	return data, fromSystem
 }
 
 // effectiveConfigFor reads the containers/storage config podman would use for
@@ -201,11 +194,37 @@ func effectiveStores(env *Env, storageConf string) []string {
 	return cfg.Storage.Storage.Options.AdditionalImageStores
 }
 
-// writeStorageDropIn writes the drop-in idempotently and, when running as root
-// at L1 runtime, hands the file and any newly created parent dirs to the mapped
+// containersConfDropIn pins the L1 engine's PID namespace to the host. podman
+// rejects --pid=host together with a build user namespace, so `pinp-i build`
+// cannot pass it on the command line when it injects derived userns maps; the
+// config file is the only way to give the RUN steps a host PID namespace (the
+// baked L1 image does the same in the mapped user's containers.conf).
+const containersConfDropIn = "[containers]\npidns = \"host\"\n"
+
+// containersConfDir is the mapped user's containers config directory.
+func containersConfDir(env *Env, target PrepareTarget) (string, error) {
+	if target.Home == "" {
+		return "", fmt.Errorf("cannot resolve the containers.conf home for %q; run pinp-i pinp-prepare after creating the user, or pass --home", target.User)
+	}
+	if env.Home != "" && target.Home == env.Home && os.Getenv("XDG_CONFIG_HOME") != "" {
+		return env.ConfigHome, nil
+	}
+	return filepath.Join(target.Home, ".config", "containers"), nil
+}
+
+func containersDropInPath(env *Env, target PrepareTarget) (string, error) {
+	dir, err := containersConfDir(env, target)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "containers.conf.d", "pinp-ns.conf"), nil
+}
+
+// writeOwnedFile writes the file idempotently and, when running as root at L1
+// runtime, hands the file and any newly created parent dirs to the mapped
 // user. Non-root callers (e.g. tests) skip the chown silently. A failure is
 // returned as a warning string, never a hard error.
-func writeStorageDropIn(path, content string, target PrepareTarget) string {
+func writeOwnedFile(path, content string, target PrepareTarget) string {
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == content {
 		return ""
 	}
@@ -519,7 +538,7 @@ func RunPrepareCommand(env *Env, args []string) error {
 	genUID := fs.Bool("gen-subuid", false, "generate /etc/subuid")
 	genGID := fs.Bool("gen-subgid", false, "generate /etc/subgid")
 	genXID := fs.String("gen-subxid", "", "select files: u|g|ug")
-	genStorage := fs.Bool("gen-storage-conf", false, "generate the additionalimagestores storage.conf drop-in")
+	genStorage := fs.Bool("gen-storage-conf", false, "generate the merged storage.conf")
 	capUID := fs.Bool("cap-newuidmap", false, "print/apply the newuidmap file cap")
 	capGID := fs.Bool("cap-newgidmap", false, "print/apply the newgidmap file cap")
 	capXID := fs.String("cap-newxidmap", "", "select caps: u|g|ug")
@@ -594,6 +613,8 @@ func RunPrepareCommand(env *Env, args []string) error {
 	caps := CapCommands(env, selCapUID, selCapGID)
 
 	var storageConf, storagePath, storageContent string
+	var storageBase []byte
+	storageFromSystem := false
 	storageConfigured := false
 	info := []string{}
 	if selStorage {
@@ -602,32 +623,52 @@ func RunPrepareCommand(env *Env, args []string) error {
 			return err
 		}
 		storageConf = conf
-		storagePath = storageDropInPath(conf)
-		var stores []string
+		storagePath = conf
+		stores := DeriveAdditionalStores(effectiveStores(env, storageConf), "")
 		mounted, mountErr := IsMountPoint(env.SharedStore)
 		switch {
 		case mountErr != nil:
-			info = append(info, fmt.Sprintf("cannot read mount info: %v; skipping additionalimagestores", mountErr))
+			info = append(info, fmt.Sprintf("cannot read mount info: %v; not adding the shared store", mountErr))
 		case !mounted:
-			info = append(info, fmt.Sprintf("%s is not a mount point; skipping additionalimagestores", env.SharedStore))
+			info = append(info, fmt.Sprintf("%s is not a mount point; not adding the shared store", env.SharedStore))
 		default:
-			stores = DeriveAdditionalStores(effectiveStores(env, storageConf), env.SharedStore)
+			stores = DeriveAdditionalStores(stores, env.SharedStore)
 		}
 		fusePath, fuseErr := ResolveFuseOverlayFS(env, effectiveConfigFor(env, storageConf))
 		if fuseErr != nil {
 			warnings = append(warnings, fmt.Sprintf("cannot generate storage.conf: %v", fuseErr))
 		} else {
-			storageContent = StorageConfContent("overlay", fusePath, stores)
-			storageConfigured = true
+			storageBase, storageFromSystem = storageConfBase(env, storageConf)
+			content, err := MergeStorageConf(storageBase, storageFromSystem, "overlay", fusePath, stores)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("cannot generate storage.conf: %v", err))
+			} else {
+				storageContent = string(content)
+				storageConfigured = true
+			}
+		}
+		if v := os.Getenv("CONTAINERS_STORAGE_CONF"); v != "" {
+			warnings = append(warnings, fmt.Sprintf("CONTAINERS_STORAGE_CONF=%s overrides the generated storage.conf; additionalimagestores may not be loaded", v))
 		}
 	}
 
 	if *write && selStorage && storageConfigured {
+		if existing, err := os.ReadFile(storagePath); err == nil && string(existing) != storageContent &&
+			len(storageBase) > 0 && !storageFromSystem {
+			info = append(info, fmt.Sprintf("rewriting %s (comments are not preserved)", storagePath))
+		}
 		if subidOwnerIsRoot(target) {
 			warnings = append(warnings, fmt.Sprintf("--write: storage.conf owner resolves to root; a rootless inner podman may be unable to use %s (set --user / PINP_USER; writing anyway)", storagePath))
 		}
-		if w := writeStorageDropIn(storagePath, storageContent, target); w != "" {
+		if w := writeOwnedFile(storagePath, storageContent, target); w != "" {
 			warnings = append(warnings, w)
+		}
+		// With an explicit PINP_STORAGE_CONF override and no resolvable home the
+		// caller manages the engine config itself, so the ns drop-in is skipped.
+		if nsPath, err := containersDropInPath(env, target); err == nil {
+			if w := writeOwnedFile(nsPath, containersConfDropIn, target); w != "" {
+				warnings = append(warnings, w)
+			}
 		}
 	}
 

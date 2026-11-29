@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import tomllib
 
 from helpers import (
     HOST_IDENTITY_MAP,
@@ -223,8 +224,11 @@ def test_write_warns_but_writes_root_owner(binaries: Path, tmp_path: Path) -> No
 
 
 def _storage_conf(tmp_path: Path) -> Path:
-    base = tmp_path / "home" / ".config" / "containers"
-    return base / "storage.conf.d" / "pinp-shared-store.conf"
+    return tmp_path / "home" / ".config" / "containers" / "storage.conf"
+
+
+def _storage_data(path: Path) -> dict:
+    return tomllib.loads(path.read_text())["storage"]
 
 
 def test_default_prints_storage_conf(binaries: Path, tmp_path: Path) -> None:
@@ -267,11 +271,10 @@ def test_write_creates_storage_conf(binaries: Path, tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     conf = _storage_conf(tmp_path)
     assert conf.exists()
-    content = conf.read_text()
-    assert '[storage]\ndriver = "overlay"' in content
-    assert "mount_program = " in content
-    assert "[storage.options]" in content
-    assert '"/var/lib/shared"' in content
+    data = _storage_data(conf)
+    assert data["driver"] == "overlay"
+    assert data["options"]["overlay"]["mount_program"].endswith("fuse-overlayfs")
+    assert "/var/lib/shared" in data["options"]["additionalimagestores"]
     assert "warning" not in result.stderr
 
 
@@ -286,15 +289,16 @@ def test_write_storage_conf_idempotent(binaries: Path, tmp_path: Path) -> None:
 
 def test_storage_conf_without_shared_store_still_written(binaries: Path, tmp_path: Path) -> None:
     env = prepare_env(tmp_path, shared_mounted=False)
+    (tmp_path / "etc" / "storage.conf").unlink()
     result = _prepare(binaries, tmp_path, "--write", env=env)
     assert result.returncode == 0, result.stderr
     assert "info:" in result.stderr
     assert "not a mount point" in result.stderr
     assert "warning" not in result.stderr
-    content = _storage_conf(tmp_path).read_text()
-    assert 'driver = "overlay"' in content
-    assert "mount_program = " in content
-    assert "additionalimagestores" not in content
+    data = _storage_data(_storage_conf(tmp_path))
+    assert data["driver"] == "overlay"
+    assert data["options"]["overlay"]["mount_program"].endswith("fuse-overlayfs")
+    assert "additionalimagestores" not in data.get("options", {})
 
 
 def test_storage_conf_requires_home(binaries: Path, tmp_path: Path) -> None:
@@ -313,6 +317,42 @@ def test_storage_conf_union_preserves_existing(binaries: Path, tmp_path: Path) -
     existing.write_text('[storage.options]\nadditionalimagestores=["/other/store"]\n')
     result = _prepare(binaries, tmp_path, "--write", env=env)
     assert result.returncode == 0, result.stderr
-    content = _storage_conf(tmp_path).read_text()
-    assert '"/other/store"' in content
-    assert '"/var/lib/shared"' in content
+    stores = _storage_data(_storage_conf(tmp_path))["options"]["additionalimagestores"]
+    assert "/other/store" in stores
+    assert "/var/lib/shared" in stores
+
+
+def test_storage_conf_keeps_system_options_but_not_root_paths(
+    binaries: Path, tmp_path: Path
+) -> None:
+    env = prepare_env(tmp_path)
+    (tmp_path / "etc" / "storage.conf").write_text(
+        "[storage]\n"
+        'driver = "vfs"\n'
+        'graphroot = "/var/lib/containers/storage"\n'
+        'runroot = "/run/containers/storage"\n'
+        "[storage.options]\n"
+        'additionalimagestores = ["/other/store"]\n'
+        "[storage.options.overlay]\n"
+        'mountopt = "nodev"\n'
+    )
+    result = _prepare(binaries, tmp_path, "--write", env=env)
+    assert result.returncode == 0, result.stderr
+    data = _storage_data(_storage_conf(tmp_path))
+    assert data["driver"] == "overlay"
+    assert "graphroot" not in data
+    assert "runroot" not in data
+    assert data["options"]["overlay"]["mountopt"] == "nodev"
+
+
+def test_storage_conf_merges_existing_user_file(binaries: Path, tmp_path: Path) -> None:
+    env = prepare_env(tmp_path)
+    conf = _storage_conf(tmp_path)
+    conf.parent.mkdir(parents=True)
+    conf.write_text('# my config\n[storage]\ngraphroot = "/data/containers"\n')
+    result = _prepare(binaries, tmp_path, "--write", env=env)
+    assert result.returncode == 0, result.stderr
+    assert "comments are not preserved" in result.stderr
+    data = _storage_data(conf)
+    assert data["graphroot"] == "/data/containers"
+    assert data["driver"] == "overlay"

@@ -73,8 +73,8 @@ var ConfigSettings = []ConfigSetting{
 // Storage settings are intentionally NOT injected on the CLI: podman treats
 // --storage-driver as "ignore the driver options from storage.conf" and
 // --storage-opt as a full replacement of GraphDriverOptions, which drops
-// additionalimagestores and mount_program. pinp-prepare therefore writes them
-// into a storage.conf drop-in instead; preflight only reports their state.
+// additionalimagestores and mount_program. pinp-prepare therefore merges them
+// into the user storage.conf instead; preflight only reports their state.
 
 func loadContainersInto(path string, dst *ContainersConfig) error {
 	var fresh ContainersConfig
@@ -210,7 +210,9 @@ func LoadEffectiveConfig(env *Env) (*EffectiveConfig, error) {
 		}
 		cfg.Sources = append(cfg.Sources, path)
 	}
-	for _, path := range mergedPaths(env, "storage", "CONTAINERS_STORAGE_CONF", "", env.UID) {
+	// storage.conf is not merged: containers/storage reads a single file, with
+	// the user-level file overriding /etc and /usr/share entirely.
+	if path := resolveStorageConfigPath(env); path != "" {
 		if err := loadStorageInto(path, &cfg.Storage); err != nil {
 			return nil, err
 		}

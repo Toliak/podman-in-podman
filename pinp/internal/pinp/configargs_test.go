@@ -117,6 +117,16 @@ func TestConfigArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("build-skips-pidns", func(t *testing.T) {
+		got := ConfigArgs(&EffectiveConfig{}, nil, "build", "pidns")
+		if containsToken(got, "--pid") {
+			t.Fatalf("ConfigArgs(empty, build, skip pidns) must not inject --pid: %v", got)
+		}
+		if len(got) != 14 {
+			t.Fatalf("ConfigArgs(empty, build, skip pidns) has %d tokens, want 14", len(got))
+		}
+	})
+
 	t.Run("only-netns-set", func(t *testing.T) {
 		cfg := &EffectiveConfig{}
 		cfg.Containers.Containers.NetNS = "host"

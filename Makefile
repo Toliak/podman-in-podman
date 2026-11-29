@@ -4,7 +4,7 @@ UV ?= uv
 UV_RUN ?= $(UV) run --project tests --no-sync
 PYTEST_CONFIG ?= tests/pyproject.toml
 
-.PHONY: all build test lint vet clean selinux-test nonselinux-test e2e-build sync
+.PHONY: all build test lint vet clean selinux-test nonselinux-test e2e-build e2e-raw sync
 
 all: build test lint
 
@@ -39,3 +39,6 @@ nonselinux-test: build sync
 
 e2e-build: build sync
 	PINP_E2E_BUILD=1 $(UV_RUN) pytest -q -s -c $(PYTEST_CONFIG) -m e2e tests/test_e2e.py
+
+e2e-raw: build sync
+	PINP_E2E_RAW=1 $(UV_RUN) pytest -q -s -c $(PYTEST_CONFIG) -m e2e -k raw tests/test_e2e.py

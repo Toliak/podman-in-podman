@@ -221,7 +221,7 @@ func RunChecks(env *Env) Report {
 			r.add("config mount_program", StatusWarn, "not set; run pinp-i pinp-prepare --write")
 		}
 		if v := os.Getenv("CONTAINERS_STORAGE_CONF"); v != "" {
-			r.add("storage.conf override", StatusWarn, fmt.Sprintf("CONTAINERS_STORAGE_CONF=%s disables storage.conf.d drop-ins; pinp-prepare cannot add additionalimagestores there", v))
+			r.add("storage.conf override", StatusWarn, fmt.Sprintf("CONTAINERS_STORAGE_CONF=%s overrides the generated storage.conf; additionalimagestores may not be loaded", v))
 		}
 		if cfg.Containers.Containers.UserNS != "" {
 			r.add("config userns", StatusWarn, fmt.Sprintf("containers.conf userns=%q would collide with injected --uidmap and is silently overridden", cfg.Containers.Containers.UserNS))
@@ -245,13 +245,14 @@ func RunChecks(env *Env) Report {
 			r.add("storage.conf", StatusPass, env.SharedStore+" is not mounted; shared store disabled")
 		} else {
 			mounted = true
-			dropIn := storageDropInPath(storageConf)
-			if _, err := os.Stat(dropIn); err == nil {
-				r.add("storage.conf", StatusPass, dropIn)
-			} else if hasString(cfg.Storage.Storage.Options.AdditionalImageStores, env.SharedStore) {
-				r.add("storage.conf", StatusPass, "additionalimagestores configured in effective config")
+			effective := resolveStorageConfigPath(env)
+			if effective == "" {
+				effective = storageConf
+			}
+			if hasString(cfg.Storage.Storage.Options.AdditionalImageStores, env.SharedStore) {
+				r.add("storage.conf", StatusPass, effective)
 			} else {
-				r.add("storage.conf", StatusWarn, fmt.Sprintf("mounted but not configured; run pinp-i pinp-prepare --write (expected %s)", filepath.Clean(dropIn)))
+				r.add("storage.conf", StatusWarn, fmt.Sprintf("mounted but not configured; run pinp-i pinp-prepare --write (expected %s)", filepath.Clean(effective)))
 			}
 		}
 		if mounted && infoErr == nil && info != nil {
@@ -260,7 +261,7 @@ func RunChecks(env *Env) Report {
 				if hasString(stores, env.SharedStore) {
 					r.add("additionalimagestores loaded", StatusPass, env.SharedStore)
 				} else {
-					r.add("additionalimagestores loaded", StatusWarn, fmt.Sprintf("%s configured but not loaded by podman (loaded: %v); check CONTAINERS_STORAGE_CONF and drop-in precedence", env.SharedStore, stores))
+					r.add("additionalimagestores loaded", StatusWarn, fmt.Sprintf("%s configured but not loaded by podman (loaded: %v); check CONTAINERS_STORAGE_CONF and storage.conf precedence", env.SharedStore, stores))
 				}
 			}
 		}

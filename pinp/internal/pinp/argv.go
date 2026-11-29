@@ -284,10 +284,20 @@ func HasFlag(args []string, names ...string) bool {
 	return false
 }
 
-func ConfigArgs(cfg *EffectiveConfig, args []string, sub string) []string {
+// ConfigArgs returns the namespace/engine flags for the merged config keys that
+// are unset. Keys named in skip are not injected (e.g. "pidns" for a build whose
+// derived userns maps make podman reject --pid=host).
+func ConfigArgs(cfg *EffectiveConfig, args []string, sub string, skip ...string) []string {
+	skipped := map[string]bool{}
+	for _, key := range skip {
+		skipped[key] = true
+	}
 	var out []string
 	for _, s := range ConfigSettings {
 		if !s.Build && sub == "build" {
+			continue
+		}
+		if skipped[s.Key] {
 			continue
 		}
 		if s.Get(cfg) != "" {
