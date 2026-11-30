@@ -1,0 +1,89 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pinp/go.mod
+          cache-dependency-path: pinp/go.sum
+      - name: go test
+        run: go -C pinp test ./...
+      - name: go vet
+        run: go -C pinp vet ./...
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            label: amd64
+          - goarch: arm64
+            label: aarch64
+    env:
+      CGO_ENABLED: '0'
+      GOOS: linux
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pinp/go.mod
+          cache-dependency-path: pinp/go.sum
+      - name: Build
+        run: |
+          set -euo pipefail
+          out="dist/pinp-linux-${{ matrix.label }}"
+          mkdir -p "$out"
+          for cmd in pinp-e pinp-i; do
+            go -C pinp build -trimpath -buildvcs=false -ldflags='-s -w' \
+              -o "../$out/$cmd" "./cmd/$cmd"
+          done
+          tar -czf "dist/pinp-linux-${{ matrix.label }}.tar.gz" -C dist "pinp-linux-${{ matrix.label }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinp-linux-${{ matrix.label }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          assets=(dist/*.tar.gz dist/SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes "${assets[@]}"
+          fi
