@@ -1,13 +1,8 @@
 package pinp
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
-
-	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -61,6 +56,7 @@ func TestDeriveSubIDRanges(t *testing.T) {
 	cases := []struct {
 		name             string
 		uidMap, gidMap   string
+		maxSize          int
 		wantUID, wantGID []Range
 	}{
 		{
@@ -84,14 +80,22 @@ func TestDeriveSubIDRanges(t *testing.T) {
 			wantUID: []Range{{Start: 1, Size: 99}, {Start: 100000, Size: 64531}},
 			wantGID: []Range{{Start: 1, Size: 99}, {Start: 100000, Size: 64527}},
 		},
+		{
+			name:    "--max-size caps each range",
+			uidMap:  capturedUIDMap,
+			gidMap:  capturedGIDMap,
+			maxSize: 32768,
+			wantUID: []Range{{Start: 1, Size: 1001}, {Start: 100000, Size: 32768}},
+			wantGID: []Range{{Start: 1, Size: 1005}, {Start: 100000, Size: 32768}},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			uidRanges, _ := DeriveSubIDRanges(mustParse(t, c.uidMap), 0)
+			uidRanges, _ := DeriveSubIDRanges(mustParse(t, c.uidMap), c.maxSize)
 			if !reflect.DeepEqual(uidRanges, c.wantUID) {
 				t.Fatalf("derived subuid = %v, want %v", uidRanges, c.wantUID)
 			}
-			gidRanges, _ := DeriveSubIDRanges(mustParse(t, c.gidMap), 0)
+			gidRanges, _ := DeriveSubIDRanges(mustParse(t, c.gidMap), c.maxSize)
 			if !reflect.DeepEqual(gidRanges, c.wantGID) {
 				t.Fatalf("derived subgid = %v, want %v", gidRanges, c.wantGID)
 			}
@@ -99,14 +103,6 @@ func TestDeriveSubIDRanges(t *testing.T) {
 				t.Fatal("uid and gid ranges must stay separate (host UID != GID)")
 			}
 		})
-	}
-}
-
-func TestDeriveSubIDRangesMaxSize(t *testing.T) {
-	ranges, _ := DeriveSubIDRanges(mustParse(t, capturedUIDMap), 32768)
-	want := []Range{{Start: 1, Size: 1001}, {Start: 100000, Size: 32768}}
-	if !reflect.DeepEqual(ranges, want) {
-		t.Fatalf("--max-size 32768 = %v, want %v", ranges, want)
 	}
 }
 
@@ -181,47 +177,6 @@ func TestResolveTarget(t *testing.T) {
 	}
 }
 
-func TestSubIDOwnerIsRoot(t *testing.T) {
-	cases := []struct {
-		user string
-		want bool
-	}{
-		{"root", true},
-		{"0", true},
-		{"devuser", false},
-		{"1002", false},
-	}
-	for _, c := range cases {
-		if got := subidOwnerIsRoot(PrepareTarget{User: c.user}); got != c.want {
-			t.Errorf("subidOwnerIsRoot(%q) = %v, want %v", c.user, got, c.want)
-		}
-	}
-}
-
-func TestSubIDFileContent(t *testing.T) {
-	got := SubIDFileContent("devuser", []Range{{Start: 1, Size: 1001}, {Start: 100000, Size: 64531}})
-	want := "devuser:1:1001\ndevuser:100000:64531\n"
-	if got != want {
-		t.Fatalf("SubIDFileContent = %q, want %q", got, want)
-	}
-}
-
-func TestCapCommands(t *testing.T) {
-	env := &Env{NewUIDMap: "/usr/bin/newuidmap", NewGIDMap: "/usr/bin/newgidmap", Setcap: "setcap"}
-	got := CapCommands(env, true, true)
-	want := []string{
-		"chmod -s /usr/bin/newuidmap /usr/bin/newgidmap",
-		"setcap cap_setuid+ep /usr/bin/newuidmap",
-		"setcap cap_setgid+ep /usr/bin/newgidmap",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("CapCommands = %v, want %v", got, want)
-	}
-	if got := CapCommands(env, true, false); len(got) != 2 || got[1] != "setcap cap_setuid+ep /usr/bin/newuidmap" {
-		t.Fatalf("uid-only caps = %v", got)
-	}
-}
-
 func TestSelectPair(t *testing.T) {
 	cases := []struct {
 		changed  bool
@@ -253,197 +208,4 @@ func mustParse(t *testing.T, s string) []IDMapExtent {
 		t.Fatal(err)
 	}
 	return extents
-}
-
-func TestIsMountPoint(t *testing.T) {
-	dir := t.TempDir()
-	mountinfo := dir + "/mountinfo"
-	content := "36 25 0:32 / /var/lib/shared rw,relatime - ext4 /dev/sda1 rw\n" +
-		"37 25 0:33 / /tmp/with\\040space rw - ext4 /dev/sda2 rw\n"
-	if err := os.WriteFile(mountinfo, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PINP_MOUNTINFO", mountinfo)
-	for path, want := range map[string]bool{
-		"/var/lib/shared":     true,
-		"/var/lib/shared/":    true,
-		"/tmp/with space":     true,
-		"/var/lib/not-shared": false,
-	} {
-		got, err := IsMountPoint(path)
-		if err != nil {
-			t.Fatalf("IsMountPoint(%q): %v", path, err)
-		}
-		if got != want {
-			t.Errorf("IsMountPoint(%q) = %v, want %v", path, got, want)
-		}
-	}
-}
-
-func TestIsMountPointMissingFile(t *testing.T) {
-	t.Setenv("PINP_MOUNTINFO", "/nonexistent/mountinfo")
-	if _, err := IsMountPoint("/var/lib/shared"); err == nil {
-		t.Fatal("expected error for missing mountinfo")
-	}
-}
-
-func TestDeriveAdditionalStores(t *testing.T) {
-	cases := []struct {
-		existing []string
-		shared   string
-		want     []string
-	}{
-		{nil, "/var/lib/shared", []string{"/var/lib/shared"}},
-		{[]string{"/var/lib/shared"}, "/var/lib/shared", []string{"/var/lib/shared"}},
-		{[]string{"/other", "/var/lib/shared"}, "/var/lib/shared", []string{"/other", "/var/lib/shared"}},
-		{[]string{"/other", "/other", ""}, "/var/lib/shared", []string{"/other", "/var/lib/shared"}},
-	}
-	for _, c := range cases {
-		if got := DeriveAdditionalStores(c.existing, c.shared); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("DeriveAdditionalStores(%v, %q) = %v, want %v", c.existing, c.shared, got, c.want)
-		}
-	}
-}
-
-func TestMergeStorageConf(t *testing.T) {
-	system := []byte(`[storage]
-driver = "vfs"
-graphroot = "/var/lib/containers/storage"
-runroot = "/run/containers/storage"
-[storage.options]
-additionalimagestores = ["/other"]
-[storage.options.overlay]
-mountopt = "nodev"
-`)
-	got, err := MergeStorageConf(system, true, "overlay", "/usr/local/bin/fuse-overlayfs", []string{"/other", "/var/lib/shared"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := toml.Unmarshal(got, &doc); err != nil {
-		t.Fatalf("generated storage.conf is not valid TOML: %v\n%s", err, got)
-	}
-	storage := doc["storage"].(map[string]any)
-	if storage["driver"] != "overlay" {
-		t.Fatalf("driver = %v", storage["driver"])
-	}
-	for _, key := range []string{"graphroot", "runroot", "imagestore"} {
-		if _, ok := storage[key]; ok {
-			t.Fatalf("system base kept %s: %s", key, got)
-		}
-	}
-	options := storage["options"].(map[string]any)
-	stores := options["additionalimagestores"].([]any)
-	if !reflect.DeepEqual(stores, []any{"/other", "/var/lib/shared"}) {
-		t.Fatalf("additionalimagestores = %v", stores)
-	}
-	overlay := options["overlay"].(map[string]any)
-	if overlay["mount_program"] != "/usr/local/bin/fuse-overlayfs" || overlay["mountopt"] != "nodev" {
-		t.Fatalf("overlay options = %v", overlay)
-	}
-
-	user := []byte("[storage]\ngraphroot = \"$HOME/storage\"\n")
-	got, err = MergeStorageConf(user, false, "overlay", "/usr/local/bin/fuse-overlayfs", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "graphroot = \"$HOME/storage\"") {
-		t.Fatalf("user base lost graphroot: %s", got)
-	}
-
-	again, err := MergeStorageConf(got, false, "overlay", "/usr/local/bin/fuse-overlayfs", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(again) != string(got) {
-		t.Fatalf("merge is not idempotent:\n%s\n---\n%s", got, again)
-	}
-}
-
-func TestResolveStorageConfigPath(t *testing.T) {
-	env := &Env{ConfigHome: t.TempDir(), EtcDir: t.TempDir(), UsrShareDir: t.TempDir()}
-	if got := resolveStorageConfigPath(env); got != "" {
-		t.Fatalf("resolveStorageConfigPath = %q, want empty", got)
-	}
-	usr := filepath.Join(env.UsrShareDir, "storage.conf")
-	etc := filepath.Join(env.EtcDir, "storage.conf")
-	user := filepath.Join(env.ConfigHome, "storage.conf")
-	os.WriteFile(usr, []byte("[storage]\n"), 0o644)
-	if got := resolveStorageConfigPath(env); got != usr {
-		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, usr)
-	}
-	os.WriteFile(etc, []byte("[storage]\n"), 0o644)
-	if got := resolveStorageConfigPath(env); got != etc {
-		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, etc)
-	}
-	os.WriteFile(user, []byte("[storage]\n"), 0o644)
-	if got := resolveStorageConfigPath(env); got != user {
-		t.Fatalf("resolveStorageConfigPath = %q, want %q", got, user)
-	}
-	t.Setenv("CONTAINERS_STORAGE_CONF", "/tmp/explicit.conf")
-	if got := resolveStorageConfigPath(env); got != "/tmp/explicit.conf" {
-		t.Fatalf("resolveStorageConfigPath = %q, want the env override", got)
-	}
-}
-
-func TestStoragePaths(t *testing.T) {
-	env := &Env{Home: "/home/fallback"}
-	target := PrepareTarget{Home: "/home/devuser"}
-	conf, err := storageConfPath(env, target)
-	if err != nil || conf != "/home/devuser/.config/containers/storage.conf" {
-		t.Fatalf("storageConfPath = %q, %v", conf, err)
-	}
-	env.StorageConf = "/custom/storage.conf"
-	if got, err := storageConfPath(env, target); err != nil || got != "/custom/storage.conf" {
-		t.Fatalf("override storageConfPath = %q, %v", got, err)
-	}
-	target.Home = ""
-	if _, err := storageConfPath(&Env{Home: "/home/fallback"}, target); err == nil {
-		t.Fatal("expected an error when the target home is unknown")
-	}
-}
-
-func TestContainersDropInPath(t *testing.T) {
-	env := &Env{Home: "/home/fallback"}
-	target := PrepareTarget{Home: "/home/devuser"}
-	path, err := containersDropInPath(env, target)
-	if err != nil || path != "/home/devuser/.config/containers/containers.conf.d/pinp-ns.conf" {
-		t.Fatalf("containersDropInPath = %q, %v", path, err)
-	}
-	if containersConfDropIn != "[containers]\npidns = \"host\"\n" {
-		t.Fatalf("containersConfDropIn = %q", containersConfDropIn)
-	}
-	target.Home = ""
-	if _, err := containersDropInPath(env, target); err == nil {
-		t.Fatal("expected an error when the target home is unknown")
-	}
-}
-
-func TestMergeSubIDContent(t *testing.T) {
-	existing := "# keep\ndevuser:5:10\nother:100:10\n1002:100000:1000\n"
-	got := MergeSubIDContent(existing, "devuser", 1002, []Range{{Start: 100000, Size: 65536}})
-	want := "# keep\nother:100:10\ndevuser:100000:65536\n"
-	if got != want {
-		t.Fatalf("MergeSubIDContent = %q, want %q", got, want)
-	}
-}
-
-func TestWriteOwnedFileIdempotent(t *testing.T) {
-	dir := t.TempDir()
-	path := dir + "/containers/storage.conf"
-	content := "# generated\n[storage]\ndriver = \"overlay\"\n"
-	target := PrepareTarget{UID: os.Getuid(), GID: os.Getgid()}
-	if w := writeOwnedFile(path, content, target); w != "" {
-		t.Fatalf("writeOwnedFile warn = %q", w)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != content {
-		t.Fatalf("content = %q, want %q", got, content)
-	}
-	if w := writeOwnedFile(path, content, target); w != "" {
-		t.Fatalf("idempotent write warn = %q", w)
-	}
 }

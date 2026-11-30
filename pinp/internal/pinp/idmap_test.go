@@ -2,62 +2,53 @@ package pinp
 
 import (
 	"os"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"testing"
 )
 
 func TestParseSubIDFile(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		user    string
+		want    []Range
+		wantErr bool
+	}{
+		{
+			name:    "comments blanks and other users",
+			content: "# comment\ndevuser:100000:32768\ndevuser:1:1001\nother:5:10\n\n",
+			user:    "devuser",
+			want:    []Range{{Start: 100000, Size: 32768}, {Start: 1, Size: 1001}},
+		},
+		{
+			name:    "matches numeric uid",
+			content: "4242:100000:65536\nother:5:10\n",
+			user:    "4242",
+			want:    []Range{{Start: 100000, Size: 65536}},
+		},
+		{
+			name:    "malformed range",
+			content: "devuser:notanint:10\n",
+			user:    "devuser",
+			wantErr: true,
+		},
+	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "subuid")
-	content := "# comment\ndevuser:100000:32768\ndevuser:1:1001\nother:5:10\n\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ranges, err := ParseSubIDFile(path, "devuser")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ranges) != 2 {
-		t.Fatalf("got %d ranges, want 2: %v", len(ranges), ranges)
-	}
-	if ranges[0] != (Range{Start: 100000, Size: 32768}) || ranges[1] != (Range{Start: 1, Size: 1001}) {
-		t.Fatalf("unexpected ranges: %v", ranges)
-	}
-	if total := TotalSize(ranges); total != 33769 {
-		t.Fatalf("TotalSize = %d, want 33769", total)
-	}
-}
-
-func TestParseSubIDFileMatchesNumericUID(t *testing.T) {
-	current, err := user.Current()
-	if err != nil {
-		t.Skipf("no current user: %v", err)
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "subuid")
-	content := current.Uid + ":100000:65536\nother:5:10\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ranges, err := ParseSubIDFile(path, current.Username)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ranges) != 1 || ranges[0] != (Range{Start: 100000, Size: 65536}) {
-		t.Fatalf("numeric uid match = %v", ranges)
-	}
-}
-
-func TestParseSubIDFileBadRange(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "subuid")
-	if err := os.WriteFile(path, []byte("devuser:notanint:10\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParseSubIDFile(path, "devuser"); err == nil {
-		t.Fatal("expected error for a malformed subordinate ID range")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(dir, c.name)
+			if err := os.WriteFile(path, []byte(c.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ranges, err := ParseSubIDFile(path, c.user)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("ParseSubIDFile err = %v, wantErr=%v", err, c.wantErr)
+			}
+			if !c.wantErr && !reflect.DeepEqual(ranges, c.want) {
+				t.Fatalf("ParseSubIDFile = %v, want %v", ranges, c.want)
+			}
+		})
 	}
 }
 

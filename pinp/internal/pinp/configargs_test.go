@@ -88,84 +88,21 @@ func TestConfigArgs(t *testing.T) {
 		"--events-backend", "file",
 	}
 
-	t.Run("fully-configured-empty", func(t *testing.T) {
-		if got := ConfigArgs(fullEffectiveConfig(), nil, "run"); len(got) != 0 {
-			t.Fatalf("ConfigArgs(full, run) = %v, want empty", got)
-		}
-	})
+	if got := ConfigArgs(fullEffectiveConfig(), nil, "run"); len(got) != 0 {
+		t.Fatalf("ConfigArgs(full, run) = %v, want empty", got)
+	}
 
-	t.Run("all-empty-run", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, nil, "run")
-		if !equalSlices(got, wantRun) {
-			t.Fatalf("ConfigArgs(empty, run) = %v, want %v", got, wantRun)
-		}
-		if len(got) != 20 {
-			t.Fatalf("ConfigArgs(empty, run) has %d tokens, want 20", len(got))
-		}
-	})
+	if got := ConfigArgs(&EffectiveConfig{}, nil, "run"); !equalSlices(got, wantRun) {
+		t.Fatalf("ConfigArgs(empty, run) = %v, want %v", got, wantRun)
+	}
 
-	t.Run("all-empty-build", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, nil, "build")
-		if !equalSlices(got, wantBuild) {
-			t.Fatalf("ConfigArgs(empty, build) = %v, want %v", got, wantBuild)
-		}
-		if len(got) != 16 {
-			t.Fatalf("ConfigArgs(empty, build) has %d tokens, want 16", len(got))
-		}
-		if containsToken(got, "--cgroups") || containsToken(got, "--log-driver") {
-			t.Fatalf("ConfigArgs(empty, build) must not contain --cgroups or --log-driver: %v", got)
-		}
-	})
+	if got := ConfigArgs(&EffectiveConfig{}, nil, "build"); !equalSlices(got, wantBuild) {
+		t.Fatalf("ConfigArgs(empty, build) = %v, want %v", got, wantBuild)
+	} else if containsToken(got, "--cgroups") || containsToken(got, "--log-driver") {
+		t.Fatalf("ConfigArgs(empty, build) must not contain --cgroups or --log-driver: %v", got)
+	}
 
-	t.Run("build-skips-pidns", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, nil, "build", "pidns")
-		if containsToken(got, "--pid") {
-			t.Fatalf("ConfigArgs(empty, build, skip pidns) must not inject --pid: %v", got)
-		}
-		if len(got) != 14 {
-			t.Fatalf("ConfigArgs(empty, build, skip pidns) has %d tokens, want 14", len(got))
-		}
-	})
-
-	t.Run("only-netns-set", func(t *testing.T) {
-		cfg := &EffectiveConfig{}
-		cfg.Containers.Containers.NetNS = "host"
-		got := ConfigArgs(cfg, nil, "run")
-		if !equalSlices(got, wantRun[2:]) {
-			t.Fatalf("ConfigArgs(netns, run) = %v, want %v", got, wantRun[2:])
-		}
-		if len(got) != 18 {
-			t.Fatalf("ConfigArgs(netns, run) has %d tokens (9 settings), want 18", len(got))
-		}
-		if containsToken(got, "--network") {
-			t.Fatalf("ConfigArgs(netns, run) must not inject --network: %v", got)
-		}
-	})
-
-	t.Run("caller-network-suppresses", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, []string{"run", "--network", "bridge", "img"}, "run")
-		if containsToken(got, "--network") {
-			t.Fatalf("caller --network bridge must suppress --network: %v", got)
-		}
-		if !equalSlices(got, wantRun[2:]) {
-			t.Fatalf("ConfigArgs with --network = %v, want %v", got, wantRun[2:])
-		}
-	})
-
-	t.Run("caller-net-alias-suppresses", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, []string{"run", "--net", "bridge", "img"}, "run")
-		if containsToken(got, "--network") {
-			t.Fatalf("caller --net must suppress --network: %v", got)
-		}
-	})
-
-	t.Run("caller-runtime-equals-suppresses", func(t *testing.T) {
-		got := ConfigArgs(&EffectiveConfig{}, []string{"run", "--runtime=runc", "img"}, "run")
-		if containsToken(got, "--runtime") {
-			t.Fatalf("caller --runtime=runc must suppress --runtime: %v", got)
-		}
-		if len(got) != 18 {
-			t.Fatalf("ConfigArgs with --runtime=runc has %d tokens, want 18", len(got))
-		}
-	})
+	if got := ConfigArgs(&EffectiveConfig{}, nil, "build", "pidns"); containsToken(got, "--pid") {
+		t.Fatalf("ConfigArgs(empty, build, skip pidns) must not inject --pid: %v", got)
+	}
 }

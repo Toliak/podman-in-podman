@@ -24,17 +24,30 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestEchoCommand(t *testing.T) {
-	got := EchoCommand("/usr/bin/podman", []string{"run", "hello world", "debian:latest"})
-	want := "podman run 'hello world' debian:latest"
-	if got != want {
-		t.Fatalf("EchoCommand = %q, want %q", got, want)
+	cases := []struct {
+		name string
+		bin  string
+		args []string
+		want string
+	}{
+		{
+			name: "basename and quoting",
+			bin:  "/usr/bin/podman",
+			args: []string{"run", "hello world", "debian:latest"},
+			want: "podman run 'hello world' debian:latest",
+		},
+		{
+			name: "escapes single quote",
+			bin:  "podman",
+			args: []string{"ps", "it's"},
+			want: `podman ps 'it'\''s'`,
+		},
 	}
-}
-
-func TestEchoCommandEscapesSingleQuote(t *testing.T) {
-	got := EchoCommand("podman", []string{"ps", "it's"})
-	want := `podman ps 'it'\''s'`
-	if got != want {
-		t.Fatalf("EchoCommand = %q, want %q", got, want)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := EchoCommand(c.bin, c.args); got != c.want {
+				t.Fatalf("EchoCommand = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
